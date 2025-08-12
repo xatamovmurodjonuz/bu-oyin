@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Last Relic Wars — Single-file Prototype</title>
+
+<!-- Three.js CDN -->
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+
+<style>
+  html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#0b1220; font-family:Inter,Arial,Helvetica,sans-serif; -webkit-tap-highlight-color: transparent; }
+  canvas { display:block; width:100%; height:100%; }
+
+  /* HUD */
+  #hud { position: absolute; z-index: 20; left: 12px; top: 12px; color:#fff; user-select:none; }
+  #hud .box { background: rgba(0,0,0,0.45); padding:8px 10px; border-radius:8px; margin-bottom:8px; min-width:130px; }
+  #hpbar, #stambar { height:10px; background: rgba(255,255,255,0.12); border-radius:6px; overflow:hidden; margin-top:6px; }
+  #hpbar > i, #stambar > i { display:block; height:100%; width:100%; background: linear-gradient(90deg,#e74c3c,#e67e22); transform-origin:left; transform:scaleX(1); }
+  #status { font-size:14px; }
+  #title { font-weight:700; font-size:16px; margin-bottom:6px; }
+
+  /* Controls */
+  #controls { position: absolute; right: 12px; bottom: 12px; z-index: 20; display:flex; flex-direction:column; gap:8px; align-items:flex-end; }
+  .btn { background: linear-gradient(180deg,#2d89ef,#1b6fd6); color:#fff; border:none; padding:10px 14px; border-radius:10px; font-weight:700; box-shadow:0 4px 10px rgba(0,0,0,0.4); min-width:64px; }
+  .btn.secondary { background: linear-gradient(180deg,#444,#222); }
+  #mini-map { margin-top:8px; width:120px; height:120px; background: rgba(0,0,0,0.35); border-radius:8px; overflow:hidden; display:flex; align-items:center; justify-content:center; color:#ccc; font-size:12px; }
+
+  /* joystick */
+  #joystick { position:absolute; left:14px; bottom:14px; width:140px; height:140px; z-index:21; background: rgba(255,255,255,0.04); border-radius:50%; touch-action:none; display:flex; align-items:center; justify-content:center; }
+  #stick { width:70px; height:70px; background: rgba(255,255,255,0.7); border-radius:50%; transform: translate(0px,0px); transition: transform 0.03s linear; }
+
+  /* overlay win/lose */
+  #overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; z-index:50; pointer-events:none; }
+  #panel { background: rgba(0,0,0,0.6); color:#fff; padding:20px 28px; border-radius:12px; text-align:center; pointer-events:auto; }
+  #panel h1 { margin:0 0 6px 0; font-size:22px; }
+  #panel p { margin:6px 0 12px 0; opacity:0.9; }
+  #panel button { margin-top:8px; }
+
+  /* small screens tweaks */
+  @media (max-width:420px) {
+    #hud { left:8px; top:8px; }
+    #controls { right:8px; bottom:8px; }
+    #joystick { left:10px; bottom:10px; width:120px; height:120px; }
+    #stick { width:60px; height:60px; }
+  }
+</style>
+</head>
+
+<body>
+  <div id="hud">
+    <div class="box"><div id="title">Last Relic Wars — Prototype</div>
+      <div id="status">Status: <span id="statText">Spawned</span></div>
+      <div style="margin-top:8px">Health: <span id="hpText">100</span></div>
+      <div id="hpbar" aria-hidden><i id="hpFill"></i></div>
+      <div style="margin-top:8px">Stamina: <span id="stText">100</span></div>
+      <div id="stambar" aria-hidden><i id="stFill"></i></div>
+    </div>
+    <div class="box">
+      <div>Artifact Owner: <b id="artifactOwner">—</b></div>
+      <div style="margin-top:6px">Time left: <b id="timer">—</b></div>
+    </div>
+  </div>
+
+  <div id="controls">
+    <div style="display:flex; gap:8px;">
+      <button class="btn" id="btnBuild">Build</button>
+      <button class="btn secondary" id="btnAttack">Attack</button>
+    </div>
+    <div id="mini-map">Mini-map</div>
+  </div>
+
+  <div id="joystick"><div id="stick"></div></div>
+
+  <div id="overlay" style="display:none">
+    <div id="panel">
+      <h1 id="panelTitle">Game Over</h1>
+      <p id="panelMsg">You won!</p>
+      <button class="btn" id="btnRestart">Restart</button>
+    </div>
+  </div>
+
+<script>
+/* ============================
+   Last Relic Wars — Single-file Prototype
+   - Three.js 3D scene (no external server)
+   - Mobile joystick + UI
+   - Player movement, attack, build wall, artifact pickup
+   - Simple AI bots that chase artifact and attack
+   - Mini-relic spawns (heal)
+   - Day/night & weather event (fog)
+   - Win condition: hold artifact for WIN_HOLD_SECONDS or last alive
+   ============================ */
+
+(() => {
+  // CONFIG
+  const WORLD_RANGE = 60;          // world half-size
+  const TICK_MS = 60;              // game tick
+  const BOT_COUNT = 5;             // number of AI opponents
+  const WIN_HOLD_SECONDS = 45;     // seconds of holding to auto-win
+  const ARTIFACT_RADIUS = 2.0;
+  const MINIRELIC_COUNT = 3;
+  const MINIRELIC_LIFETIME = 22_000; // ms
+  const BUILD_COOLDOWN = 1500;     // ms between builds
+  const ATTACK_RANGE = 3.0;
+  const ATTACK_DAMAGE = 25;
+
+  // Scene, camera, renderer
+  const canvas = document.createElement('canvas');
+  document.body.appendChild(canvas);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x0a0f16, 0.0025);
+
+  const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 1000);
+  camera.position.set(0, 18, 26);
+
+  // Light
+  const light = new THREE.DirectionalLight(0xffffff, 0.9);
+  light.position.set(10,30,10);
+  scene.add(light);
+  scene.add(new THREE.AmbientLight(0x888888, 0.5));
+
+  // Ground
+  const groundMat = new THREE.MeshStandardMaterial({ color:0x2b6b2b });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2*WORLD_RANGE,2*WORLD_RANGE, 8,8), groundMat);
+  ground.rotation.x = -Math.PI/2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Grid helpers
+  const grid = new THREE.GridHelper(2*WORLD_RANGE, 40, 0x222222, 0x222222);
+  grid.position.y = 0.01;
+  scene.add(grid);
+
+  // Entities
+  const players = {}; // id -> {mesh, x,z, rot, health, stamina, isBot, name, hasArtifact }
+  const walls = [];   // {mesh, x,z, owner}
+  const miniRelics = []; // {mesh, x,z, expiry}
+  let artifact = { mesh: null, x:0, z:0, holder: null, glow: null, holdSeconds: 0 };
+
+  // UI elements
+  const statText = document.getElementById('statText');
+  const hpText = document.getElementById('hpText');
+  const hpFill = document.getElementById('hpFill');
+  const stText = document.getElementById('stText');
+  const stFill = document.getElementById('stFill');
+  const artifactOwnerEl = document.getElementById('artifactOwner');
+  const timerEl = document.getElementById('timer');
+  const overlay = document.getElementById('overlay');
+  const panelTitle = document.getElementById('panelTitle');
+  const panelMsg = document.getElementById('panelMsg');
+
+  // Controls
+  const stick = document.getElementById('stick');
+  const btnBuild = document.getElementById('btnBuild');
+  const btnAttack = document.getElementById('btnAttack');
+  const btnRestart = document.getElementById('btnRestart');
+
+  // Joystick state
+  let stickActive = false, stickPos = {x:0,y:0}, stickMax = 40;
+  stick.addEventListener('pointerdown', e => { stick.setPointerCapture(e.pointerId); stickActive = true; });
+  stick.addEventListener('pointerup', e => { stickActive = false; stick.style.transform = 'translate(0px,0px)'; stickPos={x:0,y:0}; });
+  stick.addEventListener('pointermove', e => {
+    if (!stickActive) return;
+    const rect = stick.getBoundingClientRect();
+    const cx = rect.left + rect.width/2, cy = rect.top + rect.height/2;
+    let dx = e.clientX - cx, dy = e.clientY - cy;
+    if (dx > stickMax) dx = stickMax; if (dx < -stickMax) dx = -stickMax;
+    if (dy > stickMax) dy = stickMax; if (dy < -stickMax) dy = -stickMax;
+    stick.style.transform = `translate(${dx}px, ${dy}px)`;
+    stickPos.x = dx / stickMax;
+    stickPos.y = dy / stickMax;
+  });
+
+  // Local player id (single-file prototype)
+  const localId = 'you';
+  let lastBuildTime = -9999;
+
+  // Helpers
+  function randRange(r=1) { return (Math.random()*2 - 1) * r; }
+  function spawnPos(range=WORLD_RANGE*0.5) { return { x: randRange(range), z: randRange(range) }; }
+
+  // Create player mesh
+  function createPlayerMesh(color=0x2b5cff) {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1,1.8,1), new THREE.MeshStandardMaterial({ color }));
+    body.position.y = 0.9;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.28,12,12), new THREE.MeshStandardMaterial({ color: 0xffe0bd }));
+    head.position.y = 1.6;
+    body.add(head);
+    return body;
+  }
+
+  // Spawn local player
+  (function spawnLocal() {
+    const p = spawnPos(WORLD_RANGE*0.4);
+    const mesh = createPlayerMesh(0x2b5cff);
+    scene.add(mesh);
+    players[localId] = { id: localId, mesh, x: p.x, z: p.z, rot:0, health:100, stamina:100, isBot:false, name:'You', hasArtifact:false, alive:true, lastAttack:0 };
+  })();
+
+  // Spawn bots
+  for (let i=0;i<BOT_COUNT;i++) {
+    const id = 'bot_' + i;
+    const p = spawnPos(WORLD_RANGE*0.5);
+    const mesh = createPlayerMesh(0xff4d4d);
+    scene.add(mesh);
+    players[id] = { id, mesh, x: p.x, z: p.z, rot:0, health:80, stamina:100, isBot:true, name:'Bot'+i, hasArtifact:false, alive:true, lastAttack:0 };
+  }
+
+  // Artifact representation
+  function createArtifactMesh() {
+    const g = new THREE.SphereGeometry(0.9, 24, 24);
+    const m = new THREE.MeshStandardMaterial({ color:0xffd700, emissive:0x662200, metalness:0.7, roughness:0.2 });
+    const s = new THREE.Mesh(g,m);
+    s.position.y = 1.6;
+    scene.add(s);
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12,12), new THREE.MeshBasicMaterial({ color:0xffe07a, transparent:true, opacity:0.12 }));
+    glow.position.y = 1.6;
+    scene.add(glow);
+    return { s, glow };
+  }
+  const artObj = createArtifactMesh();
+  artifact.mesh = artObj.s;
+  artifact.glow = artObj.glow;
+  artifact.x = 0; artifact.z = 0; artifact.holder = null; artifact.holdSeconds = 0;
+
+  // Place initial mini relics
+  function spawnMiniRelic() {
+    const pos = spawnPos(WORLD_RANGE*0.6);
+    const geom = new THREE.IcosahedronGeometry(0.45,0);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x8be7ff, emissive:0x3de6ff, metalness:0.4, roughness:0.1 });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.set(pos.x, 0.9, pos.z);
+    scene.add(mesh);
+    const mr = { id: 'mr_' + Date.now() + '_' + Math.floor(Math.random()*999), mesh, x:pos.x, z:pos.z, expiry: Date.now() + MINIRELIC_LIFETIME };
+    miniRelics.push(mr);
+  }
+  // spawn initial
+  for (let i=0;i<MINIRELIC_COUNT;i++) spawnMiniRelic();
+
+  // Mini relic spawner interval
+  setInterval(() => {
+    if (miniRelics.length < MINIRELIC_COUNT) spawnMiniRelic();
+  }, 8000);
+
+  // Simple AI: bots chase artifact holder or artifact if free
+  function botLogic(bot) {
+    if (!bot.alive) return;
+    // target selection
+    let tx = artifact.x, tz = artifact.z;
+    if (artifact.holder) {
+      const holder = players[artifact.holder];
+      if (holder && holder.alive) {
+        tx = holder.x; tz = holder.z;
+      }
+    }
+    // movement towards target
+    const dx = tx - bot.x, dz = tz - bot.z;
+    const dist = Math.hypot(dx,dz);
+    const speed = 0.45 + Math.random()*0.2;
+    if (dist > 1.2) {
+      bot.x += (dx/dist) * speed * (1/ (1 + (players[localId].hasArtifact?0.6:0)));
+      bot.z += (dz/dist) * speed * (1/ (1 + (players[localId].hasArtifact?0.6:0)));
+      bot.mesh.position.set(bot.x, 0.9, bot.z);
+    }
+
+    // attack local if in range (bots try to attack local player)
+    const local = players[localId];
+    const dLocal = Math.hypot(local.x - bot.x, local.z - bot.z);
+    if (dLocal < ATTACK_RANGE && Date.now() - bot.lastAttack > 1200) {
+      bot.lastAttack = Date.now();
+      // do damage
+      local.health -= 12 + Math.floor(Math.random()*12);
+      if (local.health < 0) local.health = 0;
+      // drop artifact if local died and held artifact
+      if (!local.alive && local.hasArtifact) {
+        local.hasArtifact = false;
+        artifact.holder = null;
+      }
+    }
+  }
+
+  // HUD update
+  function updateHUD() {
+    const local = players[localId];
+    hpText.innerText = Math.max(0, Math.floor(local.health));
+    const hpFrac = Math.max(0, local.health) / 100;
+    hpFill.style.transform = `scaleX(${hpFrac})`;
+    stText.innerText = Math.max(0, Math.floor(local.stamina));
+    const stFrac = Math.max(0, local.stamina) / 100;
+    stFill.style.transform = `scaleX(${stFrac})`;
+    artifactOwnerEl.innerText = artifact.holder ? (players[artifact.holder] ? players[artifact.holder].name : 'Unknown') : 'None';
+    timerEl.innerText = Math.max(0, WIN_HOLD_SECONDS - Math.floor(artifact.holdSeconds)) + 's';
+  }
+
+  // Build wall action
+  btnBuild.addEventListener('click', () => {
+    const now = Date.now();
+    if (now - lastBuildTime < BUILD_COOLDOWN) { statText.innerText = 'Build cooling...'; return; }
+    lastBuildTime = now;
+    const local = players[localId];
+    const dir = new THREE.Vector3(0,0,1).applyAxisAngle(new THREE.Vector3(0,1,0), local.rot || 0);
+    const bx = local.x + dir.x * 1.8;
+    const bz = local.z + dir.z * 1.8;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.6,1,0.25), new THREE.MeshStandardMaterial({ color:0x8d5a2b }));
+    mesh.position.set(bx, 0.5, bz);
+    scene.add(mesh);
+    walls.push({ mesh, x:bx, z:bz, owner:localId, placedAt:Date.now() });
+    statText.innerText = 'Wall placed';
+  });
+
+  // Attack action
+  btnAttack.addEventListener('click', () => {
+    doAttack();
+  });
+
+  function doAttack() {
+    const local = players[localId];
+    if (!local.alive) return;
+    if (Date.now() - local.lastAttack < 800) { statText.innerText = 'Attack cooling'; return; }
+    local.lastAttack = Date.now();
+    statText.innerText = 'Attacked';
+    // attack nearest entity in range
+    for (const id in players) {
+      if (id === localId) continue;
+      const p = players[id];
+      if (!p.alive) continue;
+      const d = Math.hypot(p.x - local.x, p.z - local.z);
+      if (d <= ATTACK_RANGE) {
+        p.health -= ATTACK_DAMAGE;
+        statText.innerText = `Hit ${p.name}`;
+        if (p.health <= 0) {
+          p.health = 0; p.alive = false; p.hasArtifact = false;
+          // drop artifact if had
+          if (artifact.holder === p.id) {
+            artifact.holder = null; artifact.x = p.x; artifact.z = p.z;
+          }
+          // respawn after short delay
+          setTimeout(() => {
+            const sp = spawnPos(WORLD_RANGE*0.45);
+            p.x = sp.x; p.z = sp.z; p.health = 80; p.alive = true;
+            p.mesh.position.set(p.x, 0.9, p.z);
+          }, 3000 + Math.random()*2000);
+        }
+        break; // single target per attack
+      }
+    }
+  }
+
+  // Movement input
+  const keyState = {};
+  window.addEventListener('keydown', e => { keyState[e.key.toLowerCase()] = true; });
+  window.addEventListener('keyup', e => { keyState[e.key.toLowerCase()] = false; });
+
+  // Win celebration
+  function showWinPanel(win, reason) {
+    overlay.style.display = 'flex';
+    panelTitle.innerText = win ? 'You Won!' : 'You Lost';
+    panelMsg.innerText = reason || '';
+  }
+  btnRestart.addEventListener('click', () => location.reload());
+
+  // Day/night and weather dynamic
+  let worldTime = 0; // cycles 0..1
+  let weather = { fogTarget: 0.0025, lastChange: Date.now() };
+
+  function maybeChangeWeather() {
+    if (Date.now() - weather.lastChange > 15_000) {
+      weather.lastChange = Date.now();
+      const r = Math.random();
+      if (r < 0.12) weather.fogTarget = 0.02; // heavy fog
+      else if (r < 0.28) weather.fogTarget = 0.007; // light
+      else weather.fogTarget = 0.0025;
+    }
+  }
+
+  // Main loop (tick)
+  let lastTick = Date.now();
+  function tick() {
+    const now = Date.now();
+    const dt = (now - lastTick) / 1000;
+    lastTick = now;
+
+    // world time (day/night)
+    worldTime += dt * 0.02; if (worldTime > 1) worldTime -= 1;
+    const sunAngle = worldTime * Math.PI * 2;
+    const sunY = Math.cos(sunAngle) * 0.6 + 0.6;
+    light.intensity = 0.4 + Math.max(0, sunY);
+    const sky = new THREE.Color().setHSL(0.6, 0.6, 0.08 + Math.max(0, sunY)*0.4);
+    scene.background = sky;
+    // fog change
+    maybeChangeWeather();
+    scene.fog.density += (weather.fogTarget - scene.fog.density) * 0.02;
+
+    // local input movement
+    const local = players[localId];
+    if (local.alive) {
+      let mvx = 0, mvz = 0;
+      // keyboard
+      if (keyState['w']) mvz -= 1;
+      if (keyState['s']) mvz += 1;
+      if (keyState['a']) mvx -= 1;
+      if (keyState['d']) mvx += 1;
+      // joystick
+      if (Math.abs(stickPos.x) > 0.02 || Math.abs(stickPos.y) > 0.02) {
+        mvx = stickPos.x; mvz = -stickPos.y;
+      }
+      // normalize
+      const len = Math.hypot(mvx,mvz);
+      if (len > 0.01) {
+        const speed = 0.9 * (local.stamina > 10 ? 1.0 : 0.6);
+        local.x += (mvx/len) * speed * dt * 60;
+        local.z += (mvz/len) * speed * dt * 60;
+        // stamina drain
+        local.stamina = Math.max(0, local.stamina - 6 * dt);
+        statText.innerText = 'Moving';
+      } else {
+        local.stamina = Math.min(100, local.stamina + 10 * dt);
+        statText.innerText = 'Idle';
+      }
+      local.mesh.position.set(local.x, 0.9, local.z);
+      // chance of picking artifact
+      if (!artifact.holder) {
+        const d = Math.hypot(artifact.x - local.x, artifact.z - local.z);
+        if (d < ARTIFACT_RADIUS) {
+          artifact.holder = localId; local.hasArtifact = true;
+          artifact.holdSeconds = 0;
+        }
+      } else if (artifact.holder === localId) {
+        // move artifact with player
+        artifact.x = local.x; artifact.z = local.z;
+      }
+    }
+
+    // Update bots
+    for (const id in players) {
+      const p = players[id];
+      if (p.isBot) {
+        botLogic(p);
+      }
+    }
+
+    // Sync artifact holder to bots' possession
+    if (!artifact.holder) {
+      // maybe nearest bot picks it up
+      let nearest = null, nd = 1e9;
+      for (const id in players) {
+        const p = players[id];
+        if (!p.alive) continue;
+        const d = Math.hypot(artifact.x - p.x, artifact.z - p.z);
+        if (d < nd) { nd = d; nearest = p; }
+      }
+      if (nearest && nd < ARTIFACT_RADIUS) {
+        artifact.holder = nearest.id; nearest.hasArtifact = true;
+        // remove it from ground
+      }
+    } else {
+      // increase hold timer for whoever has it
+      const holder = players[artifact.holder];
+      if (holder && holder.alive) {
+        artifact.holdSeconds += dt;
+        // if holder is local, it's visible in UI
+        if (artifact.holder === localId && artifact.holdSeconds >= WIN_HOLD_SECONDS) {
+          showWinPanel(true, 'You held the Relic for ' + WIN_HOLD_SECONDS + 's');
+          running = false;
+        }
+      } else {
+        artifact.holder = null;
+      }
+      if (artifact.holder === localId) artifact.holdSeconds = artifact.holdSeconds; // keep counting
+    }
+
+    // mini relic pickups
+    for (let i = miniRelics.length-1; i>=0; i--) {
+      const mr = miniRelics[i];
+      if (Date.now() > mr.expiry) {
+        scene.remove(mr.mesh);
+        miniRelics.splice(i,1);
+        continue;
+      }
+      // pickup by local
+      const d = Math.hypot(mr.x - players[localId].x, mr.z - players[localId].z);
+      if (d < 1.6) {
+        // heal and remove
+        players[localId].health = Math.min(100, players[localId].health + 20);
+        scene.remove(mr.mesh);
+        miniRelics.splice(i,1);
+        statText.innerText = 'Mini relic: +20 HP';
+      }
+    }
+
+    // Artifact visual placement
+    if (artifact.holder) {
+      const holder = players[artifact.holder];
+      if (holder) {
+        artifact.mesh.position.set(holder.x, 1.8, holder.z);
+        artifact.glow.position.set(holder.x, 1.8, holder.z);
+      }
+    } else {
+      artifact.mesh.position.set(artifact.x, 1.6, artifact.z);
+      artifact.glow.position.set(artifact.x, 1.6, artifact.z);
+    }
+
+    // camera follows local
+    const camTarget = new THREE.Vector3(players[localId].x, 2.5, players[localId].z);
+    const desiredPos = new THREE.Vector3(players[localId].x, 12, players[localId].z + 20);
+    camera.position.lerp(desiredPos, 0.08);
+    camera.lookAt(camTarget);
+
+    // check win/lose condition: if all bots dead => win; if local dead and no alive others? etc.
+    const aliveBots = Object.values(players).filter(p => p.isBot && p.alive).length;
+    if (aliveBots === 0 && running) {
+      showWinPanel(true, 'All opponents defeated');
+      running = false;
+    }
+    if (!players[localId].alive && running) {
+      showWinPanel(false, 'You were defeated');
+      running = false;
+    }
+
+    updateHUD();
+  }
+
+  // Attack by proximity via double-tap space or button click handled earlier
+  // keyboard quick attack
+  window.addEventListener('keydown', e => {
+    if (e.key === ' ') { doLocalAttack(); }
+  });
+  function doLocalAttack() {
+    const local = players[localId];
+    if (!local.alive) return;
+    if (Date.now() - local.lastAttack < 700) return;
+    local.lastAttack = Date.now();
+    // visual punch: scale head
+    local.mesh.scale.set(1.05,1.05,1.05);
+    setTimeout(()=> local.mesh.scale.set(1,1,1), 140);
+
+    // affect nearest
+    let nearest = null, nd = 1e9;
+    for (const id in players) {
+      if (id === localId) continue;
+      const p = players[id];
+      if (!p.alive) continue;
+      const d = Math.hypot(p.x - local.x, p.z - local.z);
+      if (d < nd) { nd = d; nearest = p; }
+    }
+    if (nearest && nd <= ATTACK_RANGE) {
+      nearest.health -= ATTACK_DAMAGE;
+      statText.innerText = 'Hit ' + nearest.name;
+      if (nearest.health <= 0) {
+        nearest.health = 0; nearest.alive = false;
+        if (artifact.holder === nearest.id) {
+          artifact.holder = null; artifact.x = nearest.x; artifact.z = nearest.z;
+        }
+        setTimeout(() => {
+          const sp = spawnPos(WORLD_RANGE*0.45);
+          nearest.x = sp.x; nearest.z = sp.z; nearest.health = 80; nearest.alive = true;
+          nearest.mesh.position.set(nearest.x, 0.9, nearest.z);
+        }, 3000 + Math.random()*1500);
+      }
+    } else {
+      statText.innerText = 'Attack missed';
+    }
+  }
+
+  // alias for attack button
+  function doAttack() { doLocalAttack(); }
+
+  // Link button to function
+  function doAttackButton() { doAttack(); }
+  btnAttack.addEventListener('click', doAttackButton);
+
+  // Game loop using requestAnimationFrame
+  let running = true;
+  function loop() {
+    if (!running) return;
+    tick();
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+  }
+  loop();
+
+  // Responsive
+  window.addEventListener('resize', () => {
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // Simple instructions via status
+  statText.innerText = 'Use joystick (or WASD), Build & Attack buttons';
+
+  // small convenience: support touch double-tap on screen to attack
+  let lastTap = 0;
+  window.addEventListener('pointerdown', e => {
+    const now = Date.now();
+    if (now - lastTap < 300) { doAttack(); }
+    lastTap = now;
+  });
+
+  // expose some debug spawn of mini relic
+  window.spawnMini = spawnMiniRelic;
+
+  // end of closure
+})();
+</script>
+
+</body>
+</html>
